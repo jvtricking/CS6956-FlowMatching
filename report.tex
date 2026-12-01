@@ -1,0 +1,328 @@
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{hyperref}
+
+\title{Conditional Flow Matching for Synthetic Liver Laboratory Data}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This report evaluates conditional flow matching as a generative model for eight
+continuous laboratory measurements from the UCI Indian Liver Patient Dataset
+(ILPD). A two-dimensional toy example provides an initial visual check. On the
+ILPD data, three multilayer perceptron (MLP) architectures are compared with a
+class-conditional multivariate Gaussian baseline using held-out distribution
+metrics, simple physical-consistency checks, and a sampling-step experiment.
+The flow models generally improve on the Gaussian baseline in marginal
+Wasserstein distance, MMD$^2$, and the fraction satisfying the selected
+consistency checks, but no single flow architecture wins every metric. Results
+are exploratory: the dataset is small and imbalanced, metrics come from one
+split, and the same holdout was used to choose the visualization model.
+Generated records are not clinically validated and must not be interpreted as
+medical data or used for patient care.
+\end{abstract}
+
+\section{Introduction}
+Synthetic data generation provides a way to study whether a model can represent
+the joint distribution of several measurements while conditioning on a group
+label. This notebook asks whether conditional flow matching can learn
+plausible joint distributions for eight liver-related blood-test measurements
+in the ILPD, conditioned on its liver-patient label. It also compares model
+capacity and Euler integration steps against a simple conditional Gaussian
+baseline.
+
+This is a generative-modeling exercise, not a disease detector. The label is
+used to condition generation; the model is not trained to diagnose individuals.
+No clinical validity is established by the experiments.
+
+\section{Method}
+\subsection{Conditional flow matching}
+For a data vector $x$, a standard Gaussian noise vector $z$, and
+$t\in[0,1]$, the training example follows the linear interpolation
+\[
+  x_t=(1-t)z+tx.
+\]
+The corresponding target velocity is $u=x-z$. A neural network
+$v_\theta(x_t,t,c)$, with group condition $c$, is trained by mean-squared error
+to predict this velocity. At generation time, an initial noise vector is
+integrated from $t=0$ to $t=1$ using Euler steps and the learned velocity field.
+The interpolation path used to define the training target is straight; learned
+ODE trajectories are not required to be straight.
+
+The two-moons example qualitatively checks whether a conditional model can
+recover a curved, two-component distribution. The generated samples reproduce
+the broad two-moons shape and label-conditioned regions, although the match is
+not exact and some spread differs from the real sample (Figure~\ref{fig:toy}).
+This is a useful sanity check, not a quantitative demonstration of generalization.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{outputs/01_toy_flow_matching.png}
+  \caption{Two-moons toy data, conditional flow samples, and toy training loss.
+  The generated samples reproduce the broad shape; the toy training-loss curve
+  alone does not measure held-out generalization.}
+  \label{fig:toy}
+\end{figure}
+
+\subsection{Dataset and preprocessing}
+The UCI ILPD contains 583 records: 416 labeled liver patients and 167
+non-liver patients. The label proportions are therefore imbalanced, with about
+71\% of records in the liver-patient group. Eight continuous measurements are
+used: total bilirubin (TB), direct bilirubin (DB), alkaline phosphatase
+(Alkphos), SGPT, SGOT, total protein (TP), albumin (ALB), and the albumin/globulin
+ratio (A/G Ratio). Age and gender are not modeled.
+
+The data were divided with stratification into 349 training, 88 validation,
+and 146 held-out test records. Four missing A/G Ratio values in the training
+data were median-imputed; the training median was also used for validation and
+test data. Values were clipped at zero, transformed with $\log(1+x)$, and
+standardized. The imputation median and standardization parameters were fitted
+on training data only.
+
+\subsection{Experiments and evaluation}
+The MLPs used 32 hidden units and 2 layers, 64 units and 2 layers, or 64 units
+and 4 layers. All used Adam with learning rate $0.001$, batch size 64, and 600
+epochs. The training code recorded validation flow-matching MSE using fixed
+noise/time draws. It trained to the fixed epoch count; it did not use early
+stopping or select a checkpoint from the validation curve. A conditional
+Gaussian baseline independently estimates a mean and covariance from training
+records in each label group, then samples from the corresponding multivariate
+normal distribution.
+
+For distribution evaluation, 400 generated samples per group were compared
+with the held-out real data in training-standardized log-feature space.
+Marginal Wasserstein distance averages one-dimensional Wasserstein distances
+over the eight features. MMD$^2$ uses an RBF kernel with $\gamma=1/8$ and the
+biased empirical estimator. Correlation MAE is the mean absolute difference
+between off-diagonal entries of the real and generated correlation matrices.
+The validity fraction is the proportion of generated records with all
+measurements nonnegative, DB no greater than TB, and ALB no greater than TP.
+These checks encode only a few basic constraints and are not a measure of
+clinical plausibility.
+
+\section{Results}
+\subsection{Training and validation curves}
+Training and validation flow-matching losses decrease for all three
+architectures (Figure~\ref{fig:loss}). Training curves are visibly noisier,
+consistent with their minibatch updates and newly sampled noise/time values;
+validation is evaluated across the validation set using fixed draws. The curves
+do not show a sustained late increase in validation loss, but they are not a
+formal guarantee against overfitting. In particular, all models were run for
+600 epochs rather than selected by validation-based early stopping.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\linewidth]{outputs/03_architecture_training_losses.png}
+  \caption{Training and validation flow-matching MSE by architecture. Dashed
+  lines are training losses; solid lines are validation losses.}
+  \label{fig:loss}
+\end{figure}
+
+\subsection{Architecture comparison}
+Table~\ref{tab:architecture} reports the metrics averaged across the two label
+groups. The medium 64$\times$2 model has the lowest mean MMD$^2$ (0.0199), while
+the deeper 64$\times$4 model has the lowest mean marginal Wasserstein distance
+(0.1971) and the highest validity fraction (0.9813). The Gaussian baseline has
+the lowest mean correlation MAE (0.1152), so it better matches average
+pairwise linear correlations on this split. The small model is intermediate on
+most measures. Thus, increasing network depth does not improve every metric,
+and the architecture ranking depends on the criterion.
+
+\begin{table}[H]
+  \centering
+  \caption{Mean held-out fidelity metrics across the two label groups. Lower is
+  better for Wasserstein, MMD$^2$, and correlation MAE; higher is better for
+  validity.}
+  \label{tab:architecture}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Model & Wasserstein & MMD$^2$ & Correlation MAE & Valid fraction \\
+    \midrule
+    Conditional Gaussian & 0.2760 & 0.0351 & \textbf{0.1152} & 0.8675 \\
+    Small (32$\times$2) & 0.2208 & 0.0222 & 0.1353 & 0.9563 \\
+    Medium (64$\times$2) & 0.2000 & \textbf{0.0199} & 0.1410 & 0.9675 \\
+    Deep (64$\times$4) & \textbf{0.1971} & 0.0208 & 0.1347 & \textbf{0.9813} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The flow models outperform the Gaussian baseline on mean Wasserstein and
+MMD$^2$, and generate a larger fraction of records meeting the three selected
+consistency checks. The baseline's correlation score is better than each flow
+model's, however. Group-level results are given in
+Table~\ref{tab:groups}; they also show that rankings can differ by label. For
+example, the medium model has the lowest MMD$^2$ for non-liver patients, while
+the deep model has the lowest MMD$^2$ for liver patients.
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{Held-out metrics by model and group.}
+  \label{tab:groups}
+  \begin{tabular}{llrrrr}
+    \toprule
+    Model & Group & Wasserstein & MMD$^2$ & Corr. MAE & Valid fraction \\
+    \midrule
+    Small & Non-liver & 0.2053 & 0.0219 & 0.1623 & 0.9475 \\
+    Small & Liver & 0.2363 & 0.0225 & 0.1082 & 0.9650 \\
+    Medium & Non-liver & 0.1805 & \textbf{0.0167} & 0.1558 & 0.9600 \\
+    Medium & Liver & 0.2195 & 0.0231 & 0.1263 & 0.9750 \\
+    Deep & Non-liver & 0.2099 & 0.0273 & 0.1707 & 0.9825 \\
+    Deep & Liver & 0.1842 & \textbf{0.0142} & 0.0987 & 0.9800 \\
+    Gaussian & Non-liver & 0.2836 & 0.0519 & 0.1392 & 0.8750 \\
+    Gaussian & Liver & 0.2684 & 0.0184 & \textbf{0.0912} & 0.8600 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:metrics} visualizes the same averaged architecture metrics.
+These values should be treated as descriptive rather than definitive: there is
+one train/validation/test split, one training seed, and no uncertainty
+intervals.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{outputs/04_architecture_metrics.png}
+  \caption{Architecture metrics averaged over label groups.}
+  \label{fig:metrics}
+\end{figure}
+
+\subsection{Visual comparison with held-out data}
+The medium 64$\times$2 flow was selected for the generated-data figures because
+it had the smallest mean MMD$^2$ among the flow architectures on this holdout.
+Its histograms broadly reproduce several feature distributions, but visible
+differences remain, especially in the tails and for strongly right-skewed
+measurements (Figure~\ref{fig:hist}). The TB--DB scatterplot captures the
+positive relationship in the real holdout (Figure~\ref{fig:bilirubin}), while
+the generated sample is much larger and deliberately balanced between labels.
+Consequently, the plot is useful for comparing shape and relationships, not
+for comparing class prevalence or interpreting point density as population
+frequency.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{outputs/05_real_vs_synthetic_histograms.png}
+  \caption{Marginal feature distributions for held-out records and synthetic
+  samples from the medium flow. Displayed x-axes are restricted to pooled
+  1st--99th percentiles; underlying metric calculations are not truncated.}
+  \label{fig:hist}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{outputs/06_bilirubin_relationship.png}
+  \caption{Total versus direct bilirubin for held-out real records and generated
+  samples. Generated samples are balanced by label for visualization.}
+  \label{fig:bilirubin}
+\end{figure}
+
+\subsection{Euler sampling steps and runtime}
+The sampling experiment used the same initial noise and conditions for each
+Euler step count. Mean MMD$^2$ was lowest at 10 steps (0.0167), with 20 steps
+nearly identical (0.0168); the 5-step result was worse (0.0226). Increasing
+steps beyond 20 did not improve these held-out scores in this run. Mean
+Wasserstein was also lowest at 20 steps (0.1743), only slightly below 10 steps
+(0.1744). Measured generation time rose from about 0.0019 seconds at 5 steps to
+0.0167 seconds at 80 steps for 800 generated samples on the recorded CUDA
+device. This timing is hardware- and run-dependent and should not be treated as
+a benchmark.
+
+\begin{table}[H]
+  \centering
+  \caption{Sampling-step results averaged over groups. Runtime is for 800
+  generated records and is hardware-dependent.}
+  \label{tab:steps}
+  \begin{tabular}{rrrrr}
+    \toprule
+    Steps & Time (s) & Wasserstein & MMD$^2$ & Valid fraction \\
+    \midrule
+     5 & 0.0019 & 0.1904 & 0.0226 & 0.9938 \\
+    10 & 0.0028 & 0.1744 & \textbf{0.0167} & 0.9825 \\
+    20 & 0.0056 & \textbf{0.1743} & 0.0168 & 0.9762 \\
+    40 & 0.0088 & 0.1765 & 0.0177 & 0.9738 \\
+    80 & 0.0167 & 0.1781 & 0.0183 & 0.9725 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The number of Euler steps is therefore a speed--quality tradeoff, but not a
+monotonic one: more steps increased runtime without improving the measured
+metrics here. Five steps had the highest validity fraction but worse
+distribution distances, illustrating that satisfying simple constraints does
+not by itself imply distributional fidelity.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{outputs/07_sampling_steps_tradeoff.png}
+  \caption{Mean MMD$^2$, Wasserstein distance, and generation time by Euler
+  integration step count.}
+  \label{fig:steps}
+\end{figure}
+
+\section{Discussion and limitations}
+The toy example shows that the method can reproduce a nontrivial two-dimensional
+shape qualitatively. In the liver-data experiment, the flow models generally
+match held-out marginal and joint distributions better than the class-conditional
+Gaussian baseline according to Wasserstein and MMD$^2$, while the Gaussian
+baseline has the best average correlation error. The deep flow has the highest
+validity fraction, but that fraction checks only nonnegativity and two
+inequalities. No model dominates all the evaluation criteria.
+
+Several limitations constrain interpretation:
+\begin{itemize}
+  \item The dataset has only 583 records and is imbalanced. A single split
+  produces a small test sample for each group, so estimated metrics can vary
+  substantially with the split and random seed.
+  \item The architecture with the lowest MMD$^2$ was selected using the same
+  holdout on which its comparative scores were calculated. The holdout-based
+  comparison is useful for exploration but is not an unbiased final estimate
+  for a selected model. A separate final test set or repeated nested splits
+  would be needed for stronger model selection claims.
+  \item The metrics summarize different properties and do not establish that
+  generated records are clinically realistic. The selected consistency checks
+  are incomplete, and several important biological, temporal, and demographic
+  relationships are not modeled.
+  \item The data reflect the collection and label practices of one public
+  dataset. Selection bias, population differences, and label limitations mean
+  results should not be generalized to all patients or healthcare settings.
+  Only eight continuous features were modeled; age, gender, and other
+  potentially relevant covariates were omitted.
+  \item This analysis did not test nearest-neighbor memorization or privacy
+  leakage. A generative model trained on a small dataset may reproduce or
+  approximate training records.
+\end{itemize}
+
+For stronger evidence, future work should repeat the full experiment across
+several stratified seeds, use validation data for architecture and epoch
+selection, reserve an untouched test set for final evaluation, report
+uncertainty intervals, and assess memorization risks. Generated samples should
+remain research artifacts and must not be used for diagnosis, treatment, or
+patient care.
+
+\section{Conclusion}
+On this single ILPD split, conditional flow matching produced samples that
+matched several aspects of the held-out distributions better than a simple
+conditional Gaussian baseline, especially by marginal Wasserstein distance,
+MMD$^2$, and the chosen validity checks. The correlation results and
+architecture-by-label differences show that this advantage is not uniform.
+Sampling with 10--20 Euler steps gave the best overall balance in this run,
+though the differences are small and the timing is hardware-specific. These
+results demonstrate a modeling exercise on a small public dataset, not
+clinically validated synthetic data.
+
+\section*{Data citation}
+Ramana, B. and Venkateswarlu, N. (2022). \emph{ILPD (Indian Liver Patient
+Dataset)}. UCI Machine Learning Repository. DOI:
+\href{https://doi.org/10.24432/C5D02C}{10.24432/C5D02C}.
+
+\end{document}
